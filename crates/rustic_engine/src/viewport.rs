@@ -109,6 +109,10 @@ impl<'a> EngineApp<'a> {
 
     pub(crate) fn update_gizmo_drag(&mut self, cursor: egui::Pos2, vp: egui::Rect) {
         let uniform = self.shift_held();
+        let snap = self.ctrl_held();
+        let snap_step = self.editor.snap_step;
+        let snap_angle_rad = self.editor.snap_angle_deg.to_radians();
+
         let Some(drag) = self.drag.as_ref() else {
             return;
         };
@@ -136,7 +140,10 @@ impl<'a> EngineApp<'a> {
 
         match drag.mode {
             GizmoMode::Move => {
-                let Some(dist) = along() else { return };
+                let Some(mut dist) = along() else { return };
+                if snap && snap_step > 0.0 {
+                    dist = (dist / snap_step).round() * snap_step;
+                }
                 let parent_world =
                     parent.map_or(Mat4::IDENTITY, |p| self.editor.scene.world_matrix(p));
                 if parent_world.determinant().abs() < 1e-8 {
@@ -148,7 +155,7 @@ impl<'a> EngineApp<'a> {
                 next.position = (Vec3::from_array(start.position) + local).to_array();
             }
             GizmoMode::Rotate => {
-                let angle = if let Some(t) = drag.edge_tangent {
+                let mut angle = if let Some(t) = drag.edge_tangent {
                     let d = cursor - drag.start_cursor;
                     Vec2::new(d.x, d.y).dot(t) * 0.01
                 } else {
@@ -164,6 +171,9 @@ impl<'a> EngineApp<'a> {
                     }
                     a.cross(b).dot(drag.axis_dir).atan2(a.dot(b))
                 };
+                if snap && snap_angle_rad > 0.0 {
+                    angle = (angle / snap_angle_rad).round() * snap_angle_rad;
+                }
                 let delta = Quat::from_axis_angle(drag.axis_dir, angle);
                 let parent_rot =
                     parent.map_or(Quat::IDENTITY, |p| self.editor.scene.world_rotation(p));
@@ -174,7 +184,11 @@ impl<'a> EngineApp<'a> {
                 let factor = (1.0 + dist / drag.handle_len.max(1e-4)).max(0.01);
                 for i in 0..3 {
                     if uniform || i == axis {
-                        next.scale[i] = (start.scale[i] * factor).max(0.001);
+                        let mut s = start.scale[i] * factor;
+                        if snap && snap_step > 0.0 {
+                            s = (s / snap_step).round() * snap_step;
+                        }
+                        next.scale[i] = s.max(0.001);
                     }
                 }
             }

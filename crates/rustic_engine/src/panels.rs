@@ -17,7 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
-const MIN_DOCK_W: f32 = 150.0;
+const MIN_DOCK_W: f32 = 210.0;
 const MIN_VIEWPORT_W: f32 = 220.0;
 const MIN_BOTTOM_H: f32 = 84.0;
 const MIN_VIEWPORT_H: f32 = 140.0;
@@ -68,6 +68,9 @@ pub struct EditorState {
     pub dialog_error: Option<String>,
     pub overwrite_armed: Option<PathBuf>,
     pub inspector_editing: bool,
+    pub snap_step: f32,
+    pub snap_angle_deg: f32,
+
 }
 
 impl EditorState {
@@ -114,6 +117,8 @@ impl EditorState {
             dialog_error: None,
             overwrite_armed: None,
             inspector_editing: false,
+            snap_step: 1.0,
+            snap_angle_deg: 15.0,
         }
     }
 
@@ -1203,6 +1208,7 @@ impl<'a> EngineApp<'a> {
                 let indent = if node.parent.is_some() { 16.0 } else { 0.0 };
                 ui.horizontal(|ui| {
                     ui.add_space(indent);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                     let is_selected = selected == Some(node.id);
                     let label = format!("{}  [{}]", node.name, node.kind);
                     if ui.selectable_label(is_selected, label).clicked() {
@@ -1211,6 +1217,7 @@ impl<'a> EngineApp<'a> {
                     }
                 });
             }
+
             let rem_w = ui.available_width().max(1.0);
             let rem_h = ui.available_height().max(12.0);
             let (_, bg_resp) =
@@ -1475,6 +1482,7 @@ impl<'a> EngineApp<'a> {
             let show_pos = matches_prop(&["transform", "position", "pos", "x", "y", "z"]);
             let show_rot = matches_prop(&["transform", "rotation", "rot", "rx", "ry", "rz"]);
             let show_scale = matches_prop(&["transform", "scale", "sx", "sy", "sz"]);
+            let ctrl = ui.input(|i| i.modifiers.ctrl);
 
             if show_pos || show_rot || show_scale {
                 ui.separator();
@@ -1489,66 +1497,136 @@ impl<'a> EngineApp<'a> {
                                 .strong()
                                 .color(Color32::from_rgb(130, 195, 255)),
                         );
-                        ui.add_space(2.0);
+                        ui.add_space(4.0);
+
+                                                fn row_well<F: FnOnce(&mut Ui)>(ui: &mut Ui, add_contents: F) {
+                            egui::Frame::none()
+                                .fill(Color32::from_rgb(28, 32, 39))
+                                .inner_margin(egui::Margin::symmetric(6.0, 4.0))
+                                .rounding(3.0)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    add_contents(ui);
+                                });
+                        }
+
+                        let axis_colors = [
+                            Color32::from_rgb(240, 120, 130),
+                            Color32::from_rgb(145, 225, 135),
+                            Color32::from_rgb(125, 185, 255),
+                        ];
+
                         if show_pos {
-                            for (label, axis_idx) in [("X", 0), ("Y", 1), ("Z", 2)] {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(label).color(Color32::from_rgb(240, 120, 130)),
-                                    );
-                                    let resp = ui.add(
-                                        egui::DragValue::new(&mut node.transform.position[axis_idx])
-                                            .speed(0.05)
-                                            .prefix("pos "),
-                                    );
-                                    if resp.changed() {
-                                        edited = true;
+                            row_well(ui, |ui| {
+                                ui.label(RichText::new("Position").small().weak());
+                                ui.add_space(2.0);
+                                ui.columns(3, |cols| {
+                                    for (axis_idx, label) in ["X", "Y", "Z"].iter().enumerate() {
+                                        cols[axis_idx].horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            ui.label(
+                                                RichText::new(*label)
+                                                    .strong()
+                                                    .color(axis_colors[axis_idx]),
+                                            );
+                                            let w = ui.available_width();
+                                            let resp = ui.add_sized(
+                                                [w, 18.0],
+                                                egui::DragValue::new(
+                                                    &mut node.transform.position[axis_idx],
+                                                )
+                                                .speed(0.05),
+                                            );
+                                            if resp.changed() {
+                                                if ctrl && self.editor.snap_step > 0.0 {
+                                                    let s = self.editor.snap_step;
+                                                    node.transform.position[axis_idx] =
+                                                        (node.transform.position[axis_idx] / s).round() * s;
+                                                }
+                                                edited = true;
+                                            }
+                                        });
                                     }
                                 });
-                            }
+                            });
                         }
+
                         if show_rot {
-                            ui.add_space(3.0);
-                            for (label, axis_idx) in [("RX", 0), ("RY", 1), ("RZ", 2)] {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(label).color(Color32::from_rgb(145, 225, 135)),
-                                    );
-                                    let resp = ui.add(
-                                        egui::DragValue::new(
-                                            &mut node.transform.rotation_deg[axis_idx],
-                                        )
-                                        .speed(0.5)
-                                        .suffix("°"),
-                                    );
-                                    if resp.changed() {
-                                        edited = true;
+                            ui.add_space(4.0);
+                            row_well(ui, |ui| {
+                                ui.label(RichText::new("Rotation").small().weak());
+                                ui.add_space(2.0);
+                                ui.columns(3, |cols| {
+                                    for (axis_idx, label) in ["X", "Y", "Z"].iter().enumerate() {
+                                        cols[axis_idx].horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            ui.label(
+                                                RichText::new(*label)
+                                                    .strong()
+                                                    .color(axis_colors[axis_idx]),
+                                            );
+                                            let w = ui.available_width();
+                                            let resp = ui.add_sized(
+                                                [w, 18.0],
+                                                egui::DragValue::new(
+                                                    &mut node.transform.rotation_deg[axis_idx],
+                                                )
+                                                .speed(0.5)
+                                                .suffix("°"),
+                                            );
+                                            if resp.changed() {
+                                                if ctrl && self.editor.snap_angle_deg > 0.0 {
+                                                    let a = self.editor.snap_angle_deg;
+                                                    node.transform.rotation_deg[axis_idx] =
+                                                        (node.transform.rotation_deg[axis_idx] / a).round() * a;
+                                                }
+                                                edited = true;
+                                            }
+                                        });
                                     }
                                 });
-                            }
+                            });
                         }
+
                         if show_scale {
-                            ui.add_space(3.0);
-                            for (label, axis_idx) in [("SX", 0), ("SY", 1), ("SZ", 2)] {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(label).color(Color32::from_rgb(125, 185, 255)),
-                                    );
-                                    let resp = ui.add(
-                                        egui::DragValue::new(&mut node.transform.scale[axis_idx])
-                                            .speed(0.05)
-                                            .range(0.001..=10_000.0)
-                                            .prefix("scale "),
-                                    );
-                                    if resp.changed() {
-                                        edited = true;
+                            ui.add_space(4.0);
+                            row_well(ui, |ui| {
+                                ui.label(RichText::new("Scale").small().weak());
+                                ui.add_space(2.0);
+                                ui.columns(3, |cols| {
+                                    for (axis_idx, label) in ["X", "Y", "Z"].iter().enumerate() {
+                                        cols[axis_idx].horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            ui.label(
+                                                RichText::new(*label)
+                                                    .strong()
+                                                    .color(axis_colors[axis_idx]),
+                                            );
+                                            let w = ui.available_width();
+                                            let resp = ui.add_sized(
+                                                [w, 18.0],
+                                                egui::DragValue::new(
+                                                    &mut node.transform.scale[axis_idx],
+                                                )
+                                                .speed(0.05)
+                                                .range(0.001..=10_000.0),
+                                            );
+                                            if resp.changed() {
+                                                if ctrl && self.editor.snap_step > 0.0 {
+                                                    let s = self.editor.snap_step;
+                                                    node.transform.scale[axis_idx] =
+                                                        ((node.transform.scale[axis_idx] / s).round() * s).max(0.001);
+                                                }
+                                                edited = true;
+                                            }
+                                        });
                                     }
                                 });
-                            }
+                            });
                         }
                     });
+                }
             }
-        }
 
         if edited {
             if !self.editor.inspector_editing {
@@ -1682,7 +1760,7 @@ impl<'a> EngineApp<'a> {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Rustic 0.1.0").small().weak());
+                        ui.label(RichText::new("Rustic 0.2.1").small().weak());
                     });
                 });
             });
@@ -2004,6 +2082,20 @@ impl<'a> EngineApp<'a> {
                             if ui.button(space).clicked() {
                                 self.editor.gizmo_local = !self.editor.gizmo_local;
                             }
+                                                        ui.separator();
+                            ui.label(RichText::new("Snap (Ctrl):").small().weak());
+                            ui.add(
+                                egui::DragValue::new(&mut self.editor.snap_step)
+                                    .speed(0.05)
+                                    .range(0.01..=100.0)
+                                    .prefix("Step "),
+                            );
+                            ui.add(
+                                egui::DragValue::new(&mut self.editor.snap_angle_deg)
+                                    .speed(1.0)
+                                    .range(1.0..=180.0)
+                                    .suffix("°"),
+                            );
                         });
                     });
 

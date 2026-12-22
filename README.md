@@ -1,18 +1,28 @@
 # Rustic Engine
 
-A 3D scene editor built in Rust with `wgpu`, `winit` and `egui`.
+A lightweight 3D scene editor built in pure Rust with `wgpu`, `winit` and `egui`. Ships as a single **~9 MB** executable that launches in milliseconds and bootstraps its own `res/` folder on startup.
 
-> Early in development. Scripting and play mode are not implemented yet.
+> Early in development (`v0.2.0-beta`). Scripting and play mode are not implemented yet.
+
+![Rustic Engine Viewport](screenshots/editor.png)
+
+## Quick Start
+
+No Rust toolchain is required to try the editor:
+
+1. Download `rustic_engine.exe` from the [Releases](https://github.com) page.
+2. Place it in any folder and run it—it will automatically generate its `res/` project folder on first launch.
 
 ## Features
 
 ### Viewport
 - Lit primitives (`Box`, `Sphere`, `Plane`, `Cylinder`) and custom `.rmsh` meshes
 - Move, rotate and scale gizmos, with global or local axes for move and rotate (scale is always local)
-- Selection outline and infinite ground grid with axis lines
+- Configurable grid step snapping (`1.00`) and angle snapping (`15°`)
+- Selection outline, infinite ground grid with axis lines and a 3D orientation gizmo
 
 ### Editor
-- Scene tree with parent/child transforms, duplicate, delete and an inspector
+- Scene tree with parent/child transforms, quick `+Node` / `+Mesh` creation, duplicate, delete and an inspector
 - Reparenting or deleting a node keeps objects where they are in the world
 - Undo and redo
 - Resource browser (`res://`), output console and debugger dock
@@ -28,6 +38,7 @@ A 3D scene editor built in Rust with `wgpu`, `winit` and `egui`.
 ## Controls
 
 ### Camera
+
 | Input | Action |
 | --- | --- |
 | Right-drag | Look around |
@@ -42,6 +53,7 @@ A 3D scene editor built in Rust with `wgpu`, `winit` and `egui`.
 | `F` | Focus selection (or look at the origin) |
 
 ### Selection and gizmos
+
 | Input | Action |
 | --- | --- |
 | Left-click | Select a mesh |
@@ -49,10 +61,12 @@ A 3D scene editor built in Rust with `wgpu`, `winit` and `egui`.
 | `Q` | Gizmo off |
 | `W` / `E` / `R` | Move / rotate / scale |
 | `T` | Toggle global / local axes |
+| `Ctrl` while transforming | Snap move / rotate to grid & angle steps |
 | `Shift` while scaling | Scale all axes together |
 | `Esc` | Close dialog or deselect |
 
 ### Files and history
+
 | Input | Action |
 | --- | --- |
 | `Ctrl+S` | Save |

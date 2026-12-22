@@ -144,8 +144,8 @@ fn fs_grid(in: GridVertexOutput) -> @location(0) vec4<f32> {
         discard;
     }
 
-    let minor = sharp_grid_cell(in.world_pos.xz, 1.0, 0.55) * 0.28;
-    let major = sharp_grid_cell(in.world_pos.xz, 10.0, 0.85) * 0.62;
+    let minor = sharp_grid_cell(in.world_pos.xz, 1.0, 0.75) * 0.28;
+    let major = sharp_grid_cell(in.world_pos.xz, 10.0, 1.0) * 0.62;
     let grid_alpha = max(minor, major);
 
     let x_deriv = clamp(fwidth(in.world_pos.z), 0.025, 6.0);
@@ -153,8 +153,8 @@ fn fs_grid(in: GridVertexOutput) -> @location(0) vec4<f32> {
     let x_px = abs(in.world_pos.z) / x_deriv;
     let z_px = abs(in.world_pos.x) / z_deriv;
 
-    let on_x = 1.0 - smoothstep(0.35, 0.95, x_px);
-    let on_z = 1.0 - smoothstep(0.35, 0.95, z_px);
+    let on_x = select(0.0, 1.0, x_px <= 0.85);
+    let on_z = select(0.0, 1.0, z_px <= 0.85);
 
     var color = vec3<f32>(0.22, 0.25, 0.31);
     var alpha = grid_alpha;
