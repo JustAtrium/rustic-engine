@@ -2,7 +2,7 @@
 
 A lightweight 3D scene editor built in pure Rust with `wgpu`, `winit` and `egui`. Ships as a single **~9 MB** executable that launches in milliseconds and bootstraps its own `res/` folder on startup.
 
-> Early in development (`v0.2.0-beta`). Scripting and play mode are not implemented yet.
+> Early in development (`v0.2.1-beta`). Scripting and play mode are not implemented yet.
 
 ![Rustic Engine Viewport](screenshots/editor.png)
 
