@@ -1682,7 +1682,7 @@ impl<'a> EngineApp<'a> {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Rustic 1.0").small().weak());
+                        ui.label(RichText::new("Rustic 0.1.0").small().weak());
                     });
                 });
             });
