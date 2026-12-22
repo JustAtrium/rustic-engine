@@ -1,0 +1,15 @@
+﻿[package]
+name = "rustic_engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+egui = "0.30"
+egui-wgpu = "0.30"
+egui-winit = "0.30"
+glam = "0.29"
+engine_core = { path = "../engine_core" }
+engine_render = { path = "../engine_render" }
+wgpu = "23"
+winit = "0.30"

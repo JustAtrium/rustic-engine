@@ -1,0 +1,11 @@
+﻿[package]
+name = "engine_render"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+bytemuck = { version = "1", features = ["derive"] }
+glam = "0.29"
+pollster = "0.4"
+wgpu = "23"
+winit = "0.30"

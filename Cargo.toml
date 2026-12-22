@@ -1,0 +1,13 @@
+﻿[workspace]
+resolver = "2"
+members = [
+    "crates/engine_core",
+    "crates/engine_render",
+    "crates/rustic_engine",
+]
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
