@@ -2,7 +2,7 @@
 
 A lightweight 3D scene editor built in pure Rust with `wgpu`, `winit` and `egui`. Ships as a single **~9 MB** executable that launches in milliseconds and bootstraps its own `res/` folder on startup.
 
-> Early in development (`v0.2.1-beta`). Scripting and play mode are not implemented yet.
+> `v0.4.3` release. Scripting and play mode are not implemented yet.
 
 ![Rustic Engine Viewport](screenshots/editor.png)
 
@@ -15,17 +15,24 @@ No Rust toolchain is required to try the editor:
 
 ## Features
 
-### Viewport
-- Lit primitives (`Box`, `Sphere`, `Plane`, `Cylinder`) and custom `.rmsh` meshes
+### Viewport & Environment
+- Lit primitives (`Box`, `Sphere`, `Plane`, `Cylinder`), custom `.rmsh` meshes, and imported 3D models (`.glb`, `.fbx`, and more)
+- Procedural sky, sun azimuth/elevation/energy, ambient lighting, and sun shadows (`+ Env`)
+- Per-object visibility and shadow casting toggles (`Visible`, `Cast Shadow`)
 - Move, rotate and scale gizmos, with global or local axes for move and rotate (scale is always local)
 - Configurable grid step snapping (`1.00`) and angle snapping (`15°`)
 - Selection outline, infinite ground grid with axis lines and a 3D orientation gizmo
 
-### Editor
-- Scene tree with parent/child transforms, quick `+Node` / `+Mesh` creation, duplicate, delete and an inspector
+### Materials & Assets
+- PBR `.rmat` material editor with Albedo, Texture, Metallic, Roughness, Metal/Rough textures, Emission (`Multiply` / `Add`), and UV scale
+- Texture and model importing into `res/` with live texture preview and dimensions in the Inspector
+- FileSystem tree (`res://`) with filtering and refresh
+
+### Editor & Scenes
+- Scene tree with parent/child transforms, quick `+ Node`, `+ Env`, and `+ Mesh` creation, duplicate, delete and an inspector
 - Reparenting or deleting a node keeps objects where they are in the world
 - Undo and redo
-- Resource browser (`res://`), output console and debugger dock
+- Scene saving/loading (`.rscene`), output console and debugger dock
 - Persistent editor layout
 
 ### Scenes
@@ -87,22 +94,10 @@ Scenes and assets live in `res/`. The editor picks the project folder in this or
 2. The current directory, if it contains `res/` or `Cargo.toml`
 3. The folder containing the executable
 
-To use a custom mesh, put a `.rmsh` file in `res/`, select a node, then click the file in the FileSystem panel.
+To use a custom mesh, put a `.rmsh` or supported model file in `res/`, select a node, then click the file in the FileSystem panel.
 
 ## Build and run
 
 ```bash
 cargo build --release -p rustic_engine
 cargo run --release -p rustic_engine
-```
-
-## License
-
-Licensed under either of
-
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](LICENSE-MIT))
-
-at your option.
-
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this project by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

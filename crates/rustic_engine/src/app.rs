@@ -1,15 +1,17 @@
 use crate::assets::{
-    asset_id_from_path, collect_project_files, read_utf8_text, BackgroundMeshQueue, MeshLoadState,
-    BOX_MESH_REF,
+    asset_id_from_path, base_mesh_ref, collect_project_files, is_supported_mesh_ref,
+    read_utf8_text, submesh_index_from_ref, BackgroundMeshQueue, MeshLoadState, BOX_MESH_REF,
 };
 use crate::panels::{DialogMode, EditorState, GizmoMode as PanelGizmoMode};
 use crate::viewport::GizmoDrag;
 use egui_wgpu::Renderer as EguiWgpuRenderer;
 use egui_winit::State as EguiWinitState;
-use engine_core::{FrameClock, Input, SceneNode, SceneTree, Transform3D};
+use engine_core::{
+    EnvironmentSettings, FrameClock, Input, MaterialData, SceneNode, SceneTree, Transform3D,
+};
 use engine_render::{
-    gizmo_world_scale, Camera3D, GizmoMode as RenderGizmoMode, RenderableMesh, Renderer,
-    SceneGizmo3D, GIZMO_SCREEN_FRACTION,
+    gizmo_world_scale, Camera3D, GizmoMode as RenderGizmoMode, MaterialTextures, RenderableMesh,
+    Renderer, SceneGizmo3D, DEFAULT_MATERIAL_ID, GIZMO_SCREEN_FRACTION,
 };
 use glam::Vec3;
 use std::f32::consts::TAU;
@@ -63,7 +65,9 @@ pub struct EngineApp<'a> {
     pub(crate) active_scene_name: String,
     pub(crate) scene_path: Option<PathBuf>,
     pub(crate) saved_nodes: Vec<SceneNode>,
+    pub(crate) saved_env: EnvironmentSettings,
     autosaved_nodes: Vec<SceneNode>,
+    autosaved_env: EnvironmentSettings,
     autosave_timer: f32,
     pub(crate) recovery: Option<PathBuf>,
     pub(crate) pending: Option<PendingAction>,
@@ -169,7 +173,9 @@ impl<'a> Default for EngineApp<'a> {
             active_scene_name: "untitled".to_string(),
             scene_path: None,
             saved_nodes: Vec::new(),
+            saved_env: EnvironmentSettings::default(),
             autosaved_nodes: Vec::new(),
+            autosaved_env: EnvironmentSettings::default(),
             autosave_timer: 0.0,
             recovery: None,
             pending: None,
@@ -317,6 +323,7 @@ impl<'a> EngineApp<'a> {
                 }
                 self.set_current_file(Some(path.to_path_buf()));
                 self.saved_nodes = self.editor.scene.nodes.clone();
+                self.saved_env = self.editor.scene.environment.clone();
                 self.editor.scene_dirty = false;
                 self.refresh_files(false);
                 self.editor
@@ -353,7 +360,9 @@ impl<'a> EngineApp<'a> {
     pub(crate) fn discard_autosave(&mut self) {
         let _ = fs::remove_file(self.autosave_path());
         self.autosaved_nodes.clear();
+        self.autosaved_env = self.saved_env.clone();
         self.recovery = None;
+
     }
 
     fn offer_recovery(&mut self) {
@@ -381,32 +390,41 @@ impl<'a> EngineApp<'a> {
         }
     }
 
-    fn tick_persistence(&mut self, dt: f32) {
-        self.editor.scene_dirty = self.editor.scene.nodes != self.saved_nodes;
-        if !self.editor.scene_dirty && !self.autosaved_nodes.is_empty() {
-            self.discard_autosave();
-        }
-        self.autosave_timer += dt;
-        if self.autosave_timer < AUTOSAVE_SECONDS {
-            return;
-        }
-        self.autosave_timer = 0.0;
-        if self.editor.scene_dirty
-            && self.recovery.is_none()
-            && self.drag.is_none()
-            && self.editor.scene.nodes != self.autosaved_nodes
-        {
-            let data = self.editor.scene.serialize_scene();
-            match write_atomic(&self.autosave_path(), data.as_bytes()) {
-                Ok(()) => self.autosaved_nodes = self.editor.scene.nodes.clone(),
-                Err(e) => self.editor.console.warn(format!("Autosave failed: {e}")),
-            }
-        }
-    }
+  fn tick_persistence(&mut self, dt: f32) {
+      self.editor.scene_dirty = self.editor.scene.nodes != self.saved_nodes
+          || self.editor.scene.environment != self.saved_env;
+      if !self.editor.scene_dirty
+          && (!self.autosaved_nodes.is_empty() || self.autosaved_env != self.saved_env)
+      {
+          self.discard_autosave();
+      }
+      self.autosave_timer += dt;
+      if self.autosave_timer < AUTOSAVE_SECONDS {
+          return;
+      }
+      self.autosave_timer = 0.0;
+      if self.editor.scene_dirty
+          && self.recovery.is_none()
+          && self.drag.is_none()
+          && (self.editor.scene.nodes != self.autosaved_nodes
+              || self.editor.scene.environment != self.autosaved_env)
+      {
+          let data = self.editor.scene.serialize_scene();
+          match write_atomic(&self.autosave_path(), data.as_bytes()) {
+              Ok(()) => {
+                  self.autosaved_nodes = self.editor.scene.nodes.clone();
+                  self.autosaved_env = self.editor.scene.environment.clone();
+              }
+              Err(e) => self.editor.console.warn(format!("Autosave failed: {e}")),
+          }
+      }
+  }
 
     pub(crate) fn request(&mut self, action: PendingAction) {
         self.editor.save_popup_open = false;
-        if self.editor.scene.nodes != self.saved_nodes {
+      if self.editor.scene.nodes != self.saved_nodes
+            || self.editor.scene.environment != self.saved_env
+        {
             self.pending = Some(action);
         } else {
             self.perform(action);
@@ -421,6 +439,7 @@ impl<'a> EngineApp<'a> {
                 self.editor.scene = SceneTree::default();
                 self.editor.undo.clear();
                 self.saved_nodes.clear();
+                self.saved_env = EnvironmentSettings::default();
                 self.recovery = None;
                 self.set_current_file(None);
                 self.editor.console.info("New empty scene");
@@ -597,6 +616,7 @@ impl<'a> EngineApp<'a> {
         match loaded {
             Ok(tree) => {
                 self.saved_nodes = tree.nodes.clone();
+                self.saved_env = tree.environment.clone();
                 self.editor.scene = tree;
                 self.editor.scene_dirty = false;
                 self.editor.undo.clear();
@@ -983,6 +1003,48 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                             self.hovered_gizmo_axis = None;
                         } else if code == KeyCode::KeyT {
                             self.editor.gizmo_local = !self.editor.gizmo_local;
+                        } else if code == KeyCode::Delete {
+                            if let Some(file) = self.editor.selected_file.clone() {
+                                let res = if file.is_dir {
+                                    fs::remove_dir_all(&file.full_path)
+                                } else {
+                                    fs::remove_file(&file.full_path)
+                                };
+                                match res {
+                                    Ok(()) => {
+                                        self.editor.selected_file = None;
+                                        self.refresh_files(false);
+                                        self.editor
+                                            .console
+                                            .info(format!("Deleted res://{}", file.rel_path));
+                                    }
+                                    Err(e) => {
+                                        self.editor
+                                            .console
+                                            .error(format!("Failed to delete: {e}"));
+                                    }
+                                }
+                            } else if let Some(sel_id) = self.editor.scene.selected_id {
+                                if let Some(pos) =
+                                    self.editor.scene.nodes.iter().position(|n| n.id == sel_id)
+                                {
+                                    self.editor.undo.push_snapshot(&self.editor.scene);
+                                    let removed_name = self.editor.scene.nodes[pos].name.clone();
+                                    self.editor.scene.remove_node(sel_id);
+                                    self.mark_dirty();
+                                    self.editor
+                                        .console
+                                        .info(format!("Deleted node {removed_name}"));
+                                }
+                            }
+                        } else if code == KeyCode::F2 {
+                            if let Some(file) = &self.editor.selected_file {
+                                self.editor.renaming_file =
+                                    Some((file.full_path.clone(), file.name.clone()));
+                            } else if let Some(node) = self.editor.scene.selected_node() {
+                                self.editor.renaming_node =
+                                    Some((node.id, node.name.clone()));
+                            }
                         }
                     }
                 }
@@ -1007,8 +1069,9 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                 let mut renderables: Vec<RenderableMesh> = Vec::new();
                 let mut selected_model: Option<glam::Mat4> = None;
                 let mut selected_mesh_id: Option<u64> = None;
+                let nodes_snapshot = self.editor.scene.nodes.clone();
 
-                for node in &self.editor.scene.nodes {
+                for node in &nodes_snapshot {
                     if !node.visible {
                         continue;
                     }
@@ -1019,7 +1082,76 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                     }
                     if let Some(asset_ref) = &node.asset_path {
                         let mesh_id = asset_id_from_path(asset_ref);
-                        renderables.push(RenderableMesh { mesh_id, model });
+                        let mat_id = if let Some(mat_ref) = &node.material_path {
+                            let id = asset_id_from_path(mat_ref);
+                            let mat_data = self
+                                .editor
+                                .material_cache
+                                .get(mat_ref)
+                                .cloned()
+                                .or_else(|| {
+                                    let full = self.resolve_res_path(mat_ref);
+                                    read_utf8_text(&full)
+                                        .ok()
+                                        .and_then(|txt| MaterialData::deserialize_rmat(&txt).ok())
+                                        .map(|m| {
+                                            self.editor
+                                                .material_cache
+                                                .insert(mat_ref.clone(), m.clone());
+                                            self.editor.dirty_materials.insert(mat_ref.clone());
+                                            m
+                                        })
+                                });
+                            if let Some(m) = mat_data {
+                                if self.editor.dirty_materials.remove(mat_ref) {
+                                    let load_tex = |opt: &Option<String>| {
+                                        opt.as_ref().and_then(|t_ref| {
+                                            let t_path = self.resolve_res_path(t_ref);
+                                            image::open(&t_path).ok().map(|img| {
+                                                let rgba = img.to_rgba8();
+                                                (rgba.width(), rgba.height(), rgba.into_raw())
+                                            })
+                                        })
+                                    };
+                                    let albedo_data = load_tex(&m.albedo_texture);
+                                    let metallic_data = load_tex(&m.metallic_texture);
+                                    let roughness_data = load_tex(&m.roughness_texture);
+                                    let emission_data = load_tex(&m.emission_texture);
+                                    if let Some(r) = self.renderer.as_mut() {
+                                        r.upsert_material(
+                                            id,
+                                            &m,
+                                            MaterialTextures {
+                                                albedo: albedo_data
+                                                    .as_ref()
+                                                    .map(|(w, h, px)| (*w, *h, px.as_slice())),
+                                                metallic: metallic_data
+                                                    .as_ref()
+                                                    .map(|(w, h, px)| (*w, *h, px.as_slice())),
+                                                roughness: roughness_data
+                                                    .as_ref()
+                                                    .map(|(w, h, px)| (*w, *h, px.as_slice())),
+                                                emission: emission_data
+                                                    .as_ref()
+                                                    .map(|(w, h, px)| (*w, *h, px.as_slice())),
+                                            },
+                                        );
+                                    }
+                                }
+                                id
+                            } else {
+                                DEFAULT_MATERIAL_ID
+                            }
+                        } else {
+                            DEFAULT_MATERIAL_ID
+                        };
+
+                        renderables.push(RenderableMesh {
+                            mesh_id,
+                            material_id: mat_id,
+                            model,
+                            cast_shadow: node.cast_shadow,
+                        });
                     }
                 }
 
@@ -1028,13 +1160,125 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                     self.renderer.take(),
                     self.egui_overlay.take(),
                 ) {
+                    let mut refresh_needed = false;
                     for done in self.mesh_queue.drain_ready() {
                         match done.parsed {
-                            Ok((verts, indices)) => {
-                                renderer.insert_mesh(done.mesh_id, &verts, &indices);
-                                self.editor
-                                    .mesh_states
-                                    .insert(done.mesh_id, MeshLoadState::Loaded);
+                            Ok(parts) => {
+                                let base_ref = base_mesh_ref(&done.asset_ref).to_string();
+                                let res_root = self.resource_root();
+                                let save_mat = |editor: &mut EditorState,
+                                                stem: &str,
+                                                mat: &MaterialData|
+                                 -> Option<String> {
+                                    let mat_dir = res_root.join("materials");
+                                    let _ = fs::create_dir_all(&mat_dir);
+                                    let safe: String = stem
+                                        .chars()
+                                        .map(|c| {
+                                            if c.is_ascii_alphanumeric() || c == '_' {
+                                                c
+                                            } else {
+                                                '_'
+                                            }
+                                        })
+                                        .collect();
+                                    let rel = format!("materials/{}.rmat", safe.to_lowercase());
+                                    let mat_ref = format!("res://{rel}");
+                                    fs::write(res_root.join(&rel), mat.serialize_rmat()).ok()?;
+                                    editor.material_cache.insert(mat_ref.clone(), mat.clone());
+                                    editor.dirty_materials.insert(mat_ref.clone());
+                                    Some(mat_ref)
+                                };
+
+                                if parts.len() > 1 {
+                                    self.editor.mesh_states.remove(&done.mesh_id);
+                                    for (i, part) in parts.iter().enumerate() {
+                                        let sub_ref = format!("{base_ref}#{i}");
+                                        let sub_id = asset_id_from_path(&sub_ref);
+                                        renderer.insert_mesh(sub_id, &part.vertices, &part.indices);
+                                        self.editor
+                                            .mesh_states
+                                            .insert(sub_id, MeshLoadState::Loaded);
+                                    }
+                                    if let Some(root_id) = done.spawn_children_for_node {
+                                        let root_stem = self
+                                            .editor
+                                            .scene
+                                            .nodes
+                                            .iter()
+                                            .find(|n| n.id == root_id)
+                                            .map(|n| n.name.clone())
+                                            .unwrap_or_else(|| "Imported".to_string());
+                                        if let Some(root_node) = self
+                                            .editor
+                                            .scene
+                                            .nodes
+                                            .iter_mut()
+                                            .find(|n| n.id == root_id)
+                                        {
+                                            root_node.kind = "Node3D".to_string();
+                                            root_node.asset_path = None;
+                                        }
+                                        for (i, part) in parts.iter().enumerate() {
+                                            let sub_ref = format!("{base_ref}#{i}");
+                                            let mat_path = part.material.as_ref().and_then(|m| {
+                                                save_mat(
+                                                    &mut self.editor,
+                                                    &format!("{root_stem}_{i}_{}", part.name),
+                                                    m,
+                                                )
+                                            });
+                                            let child_id = self.editor.scene.add_node_with_asset(
+                                                part.name.clone(),
+                                                "MeshInstance3D",
+                                                Some(root_id),
+                                                Transform3D {
+                                                    position: part.position,
+                                                    rotation_deg: part.rotation_deg,
+                                                    scale: part.scale,
+                                                },
+                                                Some(sub_ref),
+                                            );
+                                            if let Some(child) = self
+                                                .editor
+                                                .scene
+                                                .nodes
+                                                .iter_mut()
+                                                .find(|n| n.id == child_id)
+                                            {
+                                                child.material_path = mat_path;
+                                            }
+                                        }
+                                        refresh_needed = true;
+                                        self.mark_dirty();
+                                    }
+                                } else if let Some(part) = parts.first() {
+                                    let _idx = submesh_index_from_ref(&done.asset_ref);
+                                    renderer.insert_mesh(
+                                        done.mesh_id,
+                                        &part.vertices,
+                                        &part.indices,
+                                    );
+                                    self.editor
+                                        .mesh_states
+                                        .insert(done.mesh_id, MeshLoadState::Loaded);
+                                    if let (Some(root_id), Some(m)) =
+                                        (done.spawn_children_for_node, part.material.as_ref())
+                                    {
+                                        let mat_path = save_mat(&mut self.editor, &part.name, m);
+                                        if let Some(node) = self
+                                            .editor
+                                            .scene
+                                            .nodes
+                                            .iter_mut()
+                                            .find(|n| n.id == root_id)
+                                        {
+                                            node.material_path = mat_path;
+                                        }
+                                        refresh_needed = true;
+                                        self.mark_dirty();
+                                    }
+                                }
                             }
                             Err(err) => {
                                 self.editor
@@ -1043,6 +1287,10 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                                 self.editor.console.warn(format!("Mesh load failed: {err}"));
                             }
                         }
+                        self.editor.importing_label = None;
+                    }
+                    if refresh_needed {
+                        self.refresh_files(false);
                     }
 
                     for item in &renderables {
@@ -1058,13 +1306,21 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                                     .unwrap_or(false)
                             }) {
                                 if let Some(asset_ref) = &node.asset_path {
-                                    if asset_ref.ends_with(".rmsh") {
+                                    if is_supported_mesh_ref(asset_ref) {
                                         self.editor
                                             .mesh_states
                                             .insert(item.mesh_id, MeshLoadState::Pending);
+                                        let spawn_for = if asset_ref.contains('#') {
+                                            None
+                                        } else {
+                                            Some(node.id)
+                                        };
                                         self.mesh_queue.enqueue_once(
+                                            asset_ref.clone(),
                                             item.mesh_id,
-                                            self.resolve_res_path(asset_ref),
+                                            self.resolve_res_path(base_mesh_ref(asset_ref)),
+                                            self.resource_root(),
+                                            spawn_for,
                                         );
                                     }
                                 }
@@ -1141,6 +1397,7 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
 
                             if let Err(err) = renderer.render_scene_in_rect_with_gizmo(
                                 &self.camera,
+                                &self.editor.scene.environment,
                                 &renderables,
                                 selected_outline,
                                 &view,
@@ -1210,7 +1467,83 @@ impl<'a> ApplicationHandler for EngineApp<'a> {
                     win.request_redraw();
                 }
             }
+            WindowEvent::DroppedFile(src_path) => {
+                if let Some(file_name) = src_path.file_name() {
+                    let ext = src_path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|s| s.to_lowercase())
+                        .unwrap_or_default();
+                    let sub_dir = match ext.as_str() {
+                        "png" | "jpg" | "jpeg" | "webp" => "textures",
+                        "obj" | "gltf" | "glb" | "fbx" | "rmsh" => "models",
+                        "rmat" => "materials",
+                        _ => "",
+                    };
+                    let dest_dir = if sub_dir.is_empty() {
+                        self.resource_root()
+                    } else {
+                        let d = self.resource_root().join(sub_dir);
+                        let _ = fs::create_dir_all(&d);
+                        d
+                    };
+                    let dest_path = dest_dir.join(file_name);
+                    match fs::copy(&src_path, &dest_path) {
+                        Ok(_) => {
+                            self.refresh_files(false);
+                            let rel = dest_path
+                                .strip_prefix(self.resource_root())
+                                .unwrap_or(&dest_path)
+                                .to_string_lossy()
+                                .replace('\\', "/");
+                            if matches!(ext.as_str(), "obj" | "gltf" | "glb" | "fbx" | "rmsh") {
+                                self.editor.importing_label = Some(format!("Importing res://{rel}..."));
+                                self.editor.undo.push_snapshot(&self.editor.scene);
+                                let stem = dest_path
+                                    .file_stem()
+                                    .map(|s| s.to_string_lossy().into_owned())
+                                    .unwrap_or_else(|| "ImportedMesh".to_string());
+                                let id = self.editor.scene.add_node_with_asset(
+                                    stem,
+                                    "MeshInstance3D",
+                                    None,
+                                    Transform3D::default(),
+                                    Some(format!("res://{rel}")),
+                                );
+                                self.editor.scene.select_single(Some(id));
+                                self.mark_dirty();
+                            }
+                            self.editor
+                                .console
+                                .info(format!("Imported res://{rel}"));
+                        }
+                        Err(e) => {
+                            self.editor
+                                .console
+                                .error(format!("Failed to import file: {e}"));
+                        }
+                    }
+                }
+                if let Some(win) = &self.window {
+                    win.focus_window();
+                    win.request_redraw();
+                }
+            }
             _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if self.editor.importing_label.is_some()
+            || self
+                .editor
+                .mesh_states
+                .values()
+                .any(|s| matches!(s, MeshLoadState::Pending))
+        {
+            if let Some(win) = &self.window {
+                win.request_redraw();
+            }
         }
     }
 }

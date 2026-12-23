@@ -44,14 +44,185 @@ impl Transform3D {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub struct MaterialData {
+    pub albedo_color: [f32; 3],
+    pub albedo_texture: Option<String>,
+    pub metallic: f32,
+    pub metallic_texture: Option<String>,
+    pub roughness: f32,
+    pub roughness_texture: Option<String>,
+    pub emission_color: [f32; 3],
+    pub emission_energy: f32,
+    pub emission_texture: Option<String>,
+    pub emission_add: bool,
+    pub uv_scale: [f32; 2],
+    pub uv_offset: [f32; 2],
+}
+
+impl Default for MaterialData {
+    fn default() -> Self {
+        Self {
+            albedo_color: [1.0, 1.0, 1.0],
+            albedo_texture: None,
+            metallic: 0.0,
+            metallic_texture: None,
+            roughness: 0.55,
+            roughness_texture: None,
+            emission_color: [0.0, 0.0, 0.0],
+            emission_energy: 0.0,
+            emission_texture: None,
+            uv_scale: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
+            emission_add: false,
+        }
+    }
+}
+
+impl MaterialData {
+    pub fn serialize_rmat(&self) -> String {
+        let tex = self.albedo_texture.as_deref().unwrap_or("");
+        let m_tex = self.metallic_texture.as_deref().unwrap_or("");
+        let r_tex = self.roughness_texture.as_deref().unwrap_or("");
+        let e_tex = self.emission_texture.as_deref().unwrap_or("");
+        format!(
+            "albedo_color={},{},{}\nalbedo_texture={}\nmetallic={}\nmetallic_texture={}\nroughness={}\nroughness_texture={}\nemission_color={},{},{}\nemission_energy={}\nemission_texture={}\nemission_add={}\nuv_scale={},{}\nuv_offset={},{}\n",
+            self.albedo_color[0], self.albedo_color[1], self.albedo_color[2],
+            escape_field(tex),
+            self.metallic,
+            escape_field(m_tex),
+            self.roughness,
+            escape_field(r_tex),
+            self.emission_color[0], self.emission_color[1], self.emission_color[2],
+            self.emission_energy,
+            escape_field(e_tex),
+            self.emission_add,
+            self.uv_scale[0], self.uv_scale[1],
+            self.uv_offset[0], self.uv_offset[1],
+        )
+    }
+
+    pub fn deserialize_rmat(text: &str) -> Result<Self, String> {
+        let mut mat = Self::default();
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let Some((k, v)) = line.split_once('=') else {
+                continue;
+            };
+            match k.trim() {
+                "albedo_color" => {
+                    if let Some(c) = parse_vec3(v.trim()) {
+                        mat.albedo_color = c;
+                    }
+                }
+                "albedo_texture" => {
+                    let s = unescape_field(v.trim());
+                    mat.albedo_texture = if s.is_empty() { None } else { Some(s) };
+                }
+                "metallic" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        mat.metallic = val.clamp(0.0, 1.0);
+                    }
+                }
+                "metallic_texture" => {
+                    let s = unescape_field(v.trim());
+                    mat.metallic_texture = if s.is_empty() { None } else { Some(s) };
+                }
+                "roughness" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        mat.roughness = val.clamp(0.02, 1.0);
+                    }
+                }
+                "roughness_texture" => {
+                    let s = unescape_field(v.trim());
+                    mat.roughness_texture = if s.is_empty() { None } else { Some(s) };
+                }
+                "emission_color" => {
+                    if let Some(c) = parse_vec3(v.trim()) {
+                        mat.emission_color = c;
+                    }
+                }
+                "emission_energy" => {
+                    if let Ok(val) = v.trim().parse::<f32>() {
+                        mat.emission_energy = val.max(0.0);
+                    }
+                }
+                "emission_texture" => {
+                    let s = unescape_field(v.trim());
+                    mat.emission_texture = if s.is_empty() { None } else { Some(s) };
+                }
+                "emission_add" => {
+                    if let Ok(val) = v.trim().parse::<bool>() {
+                        mat.emission_add = val;
+                    }
+                }
+                "uv_scale" => {
+                    if let Some(uv) = parse_vec2(v.trim()) {
+                        mat.uv_scale = uv;
+                    }
+                }
+                "uv_offset" => {
+                    if let Some(uv) = parse_vec2(v.trim()) {
+                        mat.uv_offset = uv;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(mat)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct SceneNode {
     pub id: u64,
     pub name: String,
     pub kind: String,
     pub visible: bool,
+    pub cast_shadow: bool,
     pub parent: Option<u64>,
     pub transform: Transform3D,
     pub asset_path: Option<String>,
+    pub material_path: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct EnvironmentSettings {
+    pub sky_enabled: bool,
+    pub shadows_enabled: bool,
+    pub sky_top_color: [f32; 3],
+    pub sky_horizon_color: [f32; 3],
+    pub ground_horizon_color: [f32; 3],
+    pub ground_bottom_color: [f32; 3],
+    pub sky_curve: f32,
+    pub sun_azimuth_deg: f32,
+    pub sun_elevation_deg: f32,
+    pub sun_color: [f32; 3],
+    pub sun_energy: f32,
+    pub ambient_color: [f32; 3],
+    pub ambient_energy: f32,
+}
+
+impl Default for EnvironmentSettings {
+    fn default() -> Self {
+        Self {
+            sky_enabled: true,
+            shadows_enabled: true,
+            sky_top_color: [0.16, 0.34, 0.62],
+            sky_horizon_color: [0.55, 0.68, 0.84],
+            ground_horizon_color: [0.24, 0.25, 0.28],
+            ground_bottom_color: [0.08, 0.09, 0.11],
+            sky_curve: 0.25,
+            sun_azimuth_deg: 25.0,
+            sun_elevation_deg: 48.0,
+            sun_color: [1.0, 0.96, 0.88],
+            sun_energy: 1.0,
+            ambient_color: [0.24, 0.34, 0.52],
+            ambient_energy: 0.35,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -59,6 +230,7 @@ pub struct SceneTree {
     pub nodes: Vec<SceneNode>,
     pub selected_id: Option<u64>,
     pub selected_ids: Vec<u64>,
+    pub environment: EnvironmentSettings,
     next_id: u64,
 }
 
@@ -68,6 +240,7 @@ impl Default for SceneTree {
             nodes: Vec::new(),
             selected_id: None,
             selected_ids: Vec::new(),
+            environment: EnvironmentSettings::default(),
             next_id: 1,
         }
     }
@@ -119,9 +292,11 @@ impl SceneTree {
             name: name.into(),
             kind: kind.into(),
             visible: true,
+            cast_shadow: true,
             parent,
             transform,
             asset_path,
+            material_path: None,
         });
         id
     }
@@ -224,13 +399,61 @@ impl SceneTree {
             self.reparent(child, parent);
         }
         self.nodes.retain(|n| n.id != node_id);
-        self.selected_ids.retain(|id| *id != node_id);
         if self.selected_id == Some(node_id) {
-            self.selected_id = self.selected_ids.last().copied();
+            self.selected_id = None;
         }
+        self.selected_ids.retain(|&s| s != node_id);
         true
     }
 
+    pub fn is_descendant_of(&self, node_id: u64, potential_ancestor_id: u64) -> bool {
+        let mut cur = Some(node_id);
+        while let Some(id) = cur {
+            if id == potential_ancestor_id {
+                return true;
+            }
+            cur = self.nodes.iter().find(|n| n.id == id).and_then(|n| n.parent);
+        }
+        false
+    }
+
+    pub fn reparent_node(&mut self, node_id: u64, new_parent: Option<u64>) -> bool {
+        if let Some(pid) = new_parent {
+            if pid == node_id || self.is_descendant_of(pid, node_id) {
+                return false;
+            }
+            if !self.nodes.iter().any(|n| n.id == pid) {
+                return false;
+            }
+        }
+        if let Some(node) = self.nodes.iter_mut().find(|n| n.id == node_id) {
+            if node.parent != new_parent {
+                node.parent = new_parent;
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn ordered_hierarchy(&self) -> Vec<(u64, usize)> {
+        fn visit(
+            nodes: &[SceneNode],
+            parent: Option<u64>,
+            depth: usize,
+            out: &mut Vec<(u64, usize)>,
+        ) {
+            for n in nodes {
+                if n.parent == parent {
+                    out.push((n.id, depth));
+                    visit(nodes, Some(n.id), depth + 1, out);
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(self.nodes.len());
+        visit(&self.nodes, None, 0, &mut out);
+        out
+    }
+    
     pub fn move_node_in_list(&mut self, from_idx: usize, to_idx: usize) {
         if from_idx < self.nodes.len() && to_idx < self.nodes.len() && from_idx != to_idx {
             let item = self.nodes.remove(from_idx);
@@ -253,17 +476,37 @@ impl SceneTree {
             "version={SCENE_VERSION}\nselected={}\n",
             self.selected_id.unwrap_or(0)
         );
+        let e = &self.environment;
+        out.push_str(&format!(
+            "env|{}|{},{},{}|{},{},{}|{},{},{}|{},{},{}|{}|{}|{}|{},{},{}|{}|{},{},{}|{}|{}\n",
+            e.sky_enabled,
+            e.sky_top_color[0], e.sky_top_color[1], e.sky_top_color[2],
+            e.sky_horizon_color[0], e.sky_horizon_color[1], e.sky_horizon_color[2],
+            e.ground_horizon_color[0], e.ground_horizon_color[1], e.ground_horizon_color[2],
+            e.ground_bottom_color[0], e.ground_bottom_color[1], e.ground_bottom_color[2],
+            e.sky_curve,
+            e.sun_azimuth_deg,
+            e.sun_elevation_deg,
+            e.sun_color[0], e.sun_color[1], e.sun_color[2],
+            e.sun_energy,
+            e.ambient_color[0], e.ambient_color[1], e.ambient_color[2],
+            e.ambient_energy,
+            e.shadows_enabled,
+        ));
         for n in &self.nodes {
             let parent_str = n.parent.map(|p| p.to_string()).unwrap_or_default();
             let asset_str = n.asset_path.as_deref().unwrap_or("");
+            let mat_str = n.material_path.as_deref().unwrap_or("");
             out.push_str(&format!(
-                "node|{}|{}|{}|{}|{}|{}|{},{},{}|{},{},{}|{},{},{}\n",
+                "node|{}|{}|{}|{}|{}|{}|{}|{}|{},{},{}|{},{},{}|{},{},{}\n",
                 n.id,
                 escape_field(&n.name),
                 escape_field(&n.kind),
                 n.visible,
+                n.cast_shadow,
                 parent_str,
                 escape_field(asset_str),
+                escape_field(mat_str),
                 n.transform.position[0],
                 n.transform.position[1],
                 n.transform.position[2],
@@ -299,6 +542,7 @@ impl SceneTree {
     pub fn deserialize_scene(content: &str) -> Result<Self, String> {
         let mut nodes = Vec::new();
         let mut selected_id: Option<u64> = None;
+        let mut environment = EnvironmentSettings::default();
         let mut max_id = 0_u64;
 
         for (line_idx, line) in content.lines().enumerate() {
@@ -318,49 +562,78 @@ impl SceneTree {
                 selected_id = if v == 0 { None } else { Some(v) };
                 continue;
             }
+            if let Some(rest) = line.strip_prefix("env|") {
+                let p: Vec<&str> = rest.split('|').collect();
+                if p.len() >= 12 {
+                    environment.sky_enabled = p[0].parse().unwrap_or(true);
+                    if let Some(c) = parse_vec3(p[1]) { environment.sky_top_color = c; }
+                    if let Some(c) = parse_vec3(p[2]) { environment.sky_horizon_color = c; }
+                    if let Some(c) = parse_vec3(p[3]) { environment.ground_horizon_color = c; }
+                    if let Some(c) = parse_vec3(p[4]) { environment.ground_bottom_color = c; }
+                    if let Ok(v) = p[5].parse() { environment.sky_curve = v; }
+                    if let Ok(v) = p[6].parse() { environment.sun_azimuth_deg = v; }
+                    if let Ok(v) = p[7].parse() { environment.sun_elevation_deg = v; }
+                    if let Some(c) = parse_vec3(p[8]) { environment.sun_color = c; }
+                    if let Ok(v) = p[9].parse() { environment.sun_energy = v; }
+                    if let Some(c) = parse_vec3(p[10]) { environment.ambient_color = c; }
+                    if let Ok(v) = p[11].parse() { environment.ambient_energy = v; }
+                    if p.len() >= 13 {
+                        environment.shadows_enabled = p[12].parse().unwrap_or(true);
+                    }
+                }
+                continue;
+            }
             let parts: Vec<&str> = line.split('|').collect();
-            if parts.len() != 10 || parts[0] != "node" {
+            if !(10..=12).contains(&parts.len()) || parts[0] != "node" {
                 return Err(format!("invalid scene line {}", line_idx + 1));
             }
+            let has_shadow_col = parts.len() >= 11;
+            let has_mat_col = parts.len() == 12;
+            let off = usize::from(has_shadow_col) + usize::from(has_mat_col);
             let id = parts[1]
                 .parse::<u64>()
                 .map_err(|_| format!("invalid node id at line {}", line_idx + 1))?;
             let name = unescape_field(parts[2]);
             let kind = unescape_field(parts[3]);
             let visible = parts[4].parse::<bool>().unwrap_or(true);
-            let parent = if parts[5].is_empty() {
+            let cast_shadow = if has_shadow_col {
+                parts[5].parse::<bool>().unwrap_or(true)
+            } else {
+                true
+            };
+            let p_idx = if has_shadow_col { 6 } else { 5 };
+            let parent = if parts[p_idx].is_empty() {
                 None
             } else {
                 Some(
-                    parts[5]
+                    parts[p_idx]
                         .parse::<u64>()
                         .map_err(|_| format!("invalid parent id at line {}", line_idx + 1))?,
                 )
             };
-            let asset_path = if parts[6].is_empty() {
+            let asset_path = if parts[p_idx + 1].is_empty() {
                 None
             } else {
-                Some(unescape_field(parts[6]))
+                Some(unescape_field(parts[p_idx + 1]))
             };
-            let pos = parse_vec3(parts[7])
+            let material_path = if has_mat_col && !parts[p_idx + 2].is_empty() {
+                Some(unescape_field(parts[p_idx + 2]))
+            } else {
+                None
+            };
+            let pos = parse_vec3(parts[7 + off])
                 .ok_or_else(|| format!("bad pos at line {}", line_idx + 1))?;
-            let rot = parse_vec3(parts[8])
+            let rot = parse_vec3(parts[8 + off])
                 .ok_or_else(|| format!("bad rot at line {}", line_idx + 1))?;
-            let scl = parse_vec3(parts[9])
+            let scl = parse_vec3(parts[9 + off])
                 .ok_or_else(|| format!("bad scale at line {}", line_idx + 1))?;
-
-            if id == 0 || nodes.iter().any(|n: &SceneNode| n.id == id) {
-                return Err(format!("duplicate or zero node id at line {}", line_idx + 1));
-            }
-            if pos.iter().chain(&rot).chain(&scl).any(|v| !v.is_finite()) {
-                return Err(format!("non-finite transform at line {}", line_idx + 1));
-            }
             max_id = max_id.max(id);
             nodes.push(SceneNode {
                 id,
                 name,
                 kind,
                 visible,
+                cast_shadow,
                 parent,
                 transform: Transform3D {
                     position: pos,
@@ -368,6 +641,7 @@ impl SceneTree {
                     scale: scl,
                 },
                 asset_path,
+                material_path,
             });
         }
 
@@ -377,6 +651,7 @@ impl SceneTree {
             nodes,
             selected_id: valid_sel,
             selected_ids,
+            environment,
             next_id: max_id + 1,
         };
         tree.detach_broken_parents();
@@ -503,4 +778,14 @@ mod tests {
         assert_eq!(SceneTree::deserialize_scene(old).unwrap().nodes.len(), 1);
         assert!(SceneTree::deserialize_scene("version=99\n").is_err());
     }
+}
+
+fn parse_vec2(s: &str) -> Option<[f32; 2]> {
+    let mut it = s.split(',');
+    let x = it.next()?.trim().parse::<f32>().ok()?;
+    let y = it.next()?.trim().parse::<f32>().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some([x, y])
 }

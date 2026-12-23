@@ -4,20 +4,21 @@ use crate::assets::{
     MeshLoadState, BOX_MESH_REF, CYLINDER_MESH_REF, PLANE_MESH_REF, SPHERE_MESH_REF,
 };
 use egui::{Color32, RichText, ScrollArea, Ui};
-use engine_core::{ConsoleLog, LogLevel, SceneTree, Transform3D, UndoHistory};
+use engine_core::{ConsoleLog, LogLevel, MaterialData, SceneTree, Transform3D, UndoHistory};
 use engine_render::{
     build_cube_geometry, build_cylinder_geometry, build_plane_geometry, build_sphere_geometry,
     parse_binary_mesh_blob, Camera3D, BUILTIN_CUBE_MESH_ID, BUILTIN_CYLINDER_MESH_ID,
     BUILTIN_PLANE_MESH_ID, BUILTIN_SPHERE_MESH_ID,
 };
 use glam::Vec3;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
 const MIN_DOCK_W: f32 = 210.0;
+const MIN_INSPECTOR_W: f32 = 285.0;
 const MIN_VIEWPORT_W: f32 = 220.0;
 const MIN_BOTTOM_H: f32 = 84.0;
 const MIN_VIEWPORT_H: f32 = 140.0;
@@ -70,7 +71,12 @@ pub struct EditorState {
     pub inspector_editing: bool,
     pub snap_step: f32,
     pub snap_angle_deg: f32,
-
+    pub renaming_node: Option<(u64, String)>,
+    pub importing_label: Option<String>,
+    pub texture_previews: HashMap<PathBuf, (egui::TextureHandle, [usize; 2])>,
+    pub material_cache: HashMap<String, MaterialData>,
+    pub dirty_materials: HashSet<String>,
+    pub renaming_file: Option<(PathBuf, String)>,
 }
 
 impl EditorState {
@@ -119,6 +125,12 @@ impl EditorState {
             inspector_editing: false,
             snap_step: 1.0,
             snap_angle_deg: 15.0,
+            renaming_node: None,
+            importing_label: None,
+            texture_previews: HashMap::new(),
+            material_cache: HashMap::new(),
+            dirty_materials: HashSet::new(),
+            renaming_file: None,
         }
     }
 
@@ -133,21 +145,21 @@ impl EditorState {
         let total_splitters_w = SPLITTER_THICKNESS * 2.0;
         let available_side_sum = (total_w - MIN_VIEWPORT_W - total_splitters_w).max(0.0);
 
-        let max_left = (available_side_sum - MIN_DOCK_W)
-            .max(MIN_DOCK_W)
-            .min(total_w * 0.45);
-        *left_w = left_w.clamp(MIN_DOCK_W.min(max_left), max_left);
-
-        let max_right = (available_side_sum - *left_w)
-            .max(MIN_DOCK_W)
-            .min(total_w * 0.45);
-        *right_w = right_w.clamp(MIN_DOCK_W.min(max_right), max_right);
-
         let topbar_and_margins_h = 44.0;
         let max_bottom = (total_h - MIN_VIEWPORT_H - topbar_and_margins_h)
             .max(MIN_BOTTOM_H)
             .min(total_h * 0.65);
         *bottom_h = bottom_h.clamp(MIN_BOTTOM_H.min(max_bottom), max_bottom);
+
+        let max_left = (available_side_sum - MIN_INSPECTOR_W)
+            .max(MIN_DOCK_W)
+            .min(total_w * 0.45);
+        *left_w = left_w.clamp(MIN_DOCK_W.min(max_left), max_left);
+
+        let max_right = (available_side_sum - *left_w)
+            .max(MIN_INSPECTOR_W)
+            .min(total_w * 0.45);
+        *right_w = right_w.clamp(MIN_INSPECTOR_W.min(max_right), max_right);
 
         *tree_ratio = tree_ratio.clamp(0.2, 0.8);
     }
@@ -1056,6 +1068,29 @@ impl<'a> EngineApp<'a> {
                 });
             });
         }
+        let any_pending = self
+            .editor
+            .mesh_states
+            .values()
+            .any(|s| matches!(s, MeshLoadState::Pending));
+        if any_pending || self.editor.importing_label.is_some() {
+            let msg = self
+                .editor
+                .importing_label
+                .as_deref()
+                .unwrap_or("Importing 3D asset...");
+            egui::Window::new("Importing")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(RichText::new(msg).strong());
+                    });
+                });
+        }
     }
 
     pub(crate) fn draw_scene_tree(&mut self, ui: &mut Ui) {
@@ -1065,36 +1100,43 @@ impl<'a> EngineApp<'a> {
                 if ui.small_button("+ Mesh").clicked() {
                     self.editor.undo.push_snapshot(&self.editor.scene);
                     let idx = self.editor.scene.nodes.len() + 1;
-                    let parent = self
-                        .editor
-                        .scene
-                        .selected_id
-                        .or_else(|| self.editor.scene.nodes.first().map(|n| n.id));
+                    let parent_id = self.editor.scene.selected_id;
                     let id = self.editor.scene.add_node_with_asset(
                         format!("MeshInstance3D_{idx}"),
                         "MeshInstance3D",
-                        parent,
+                        parent_id,
                         Transform3D::default(),
-                        None,
+                        Some(BOX_MESH_REF.to_string()),
                     );
                     self.editor.scene.select_single(Some(id));
                     self.mark_dirty();
                     self.editor.console.info(format!("Added MeshInstance3D_{idx}"));
                 }
+                if ui.small_button("+ Env").clicked() {
+                    self.editor.undo.push_snapshot(&self.editor.scene);
+                    let idx = self.editor.scene.nodes.len() + 1;
+                    let parent_id = self.editor.scene.selected_id;
+                    let id = self.editor.scene.add_node_with_asset(
+                        format!("WorldEnvironment_{idx}"),
+                        "WorldEnvironment",
+                        parent_id,
+                        Transform3D::default(),
+                        None,
+                    );
+                    self.editor.scene.select_single(Some(id));
+                    self.mark_dirty();
+                    self.editor.console.info(format!("Added WorldEnvironment_{idx}"));
+                }
                 if ui.small_button("+ Node").clicked() {
                     self.editor.undo.push_snapshot(&self.editor.scene);
                     let idx = self.editor.scene.nodes.len() + 1;
-                    let parent = self
-                        .editor
-                        .scene
-                        .selected_id
-                        .or_else(|| self.editor.scene.nodes.first().map(|n| n.id));
+                    let parent_id = self.editor.scene.selected_id;
                     let id = self.editor.scene.add_node_with_asset(
-                        format!("Node3D_{idx}"),
-                        "Node3D",
-                        parent,
+                        format!("MeshInstance3D_{idx}"),
+                        "MeshInstance3D",
+                        parent_id,
                         Transform3D::default(),
-                        None,
+                        Some(BOX_MESH_REF.to_string()),
                     );
                     self.editor.scene.select_single(Some(id));
                     self.mark_dirty();
@@ -1193,39 +1235,148 @@ impl<'a> EngineApp<'a> {
 
         ui.separator();
 
-        let nodes_snapshot: Vec<_> = self.editor.scene.nodes.clone();
+
         let selected = self.editor.scene.selected_id;
+        let hierarchy = self.editor.scene.ordered_hierarchy();
+        let mut commit_rename: Option<(u64, String)> = None;
+        let mut cancel_rename = false;
+        let mut reparent_op: Option<(u64, Option<u64>)> = None;
 
-        ScrollArea::vertical().id_salt("scene_tree_scroll").show(ui, |ui| {
-            if nodes_snapshot.is_empty() {
-                ui.label(
-                    RichText::new("Empty scene — click + Node or + Mesh")
-                        .small()
-                        .weak(),
+        ScrollArea::vertical()
+            .id_salt("scene_tree_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for (node_id, depth) in &hierarchy {
+                    let Some(node) = self
+                        .editor
+                        .scene
+                        .nodes
+                        .iter()
+                        .find(|n| n.id == *node_id)
+                        .cloned()
+                    else {
+                        continue;
+                    };
+                    let indent = (*depth as f32) * 14.0;
+                    ui.horizontal(|ui| {
+                        ui.add_space(indent);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        let is_selected = selected == Some(node.id);
+                        let row_w = ui.available_width().max(24.0);
+
+                        if let Some((ren_id, ref mut draft)) = self.editor.renaming_node {
+                            if ren_id == node.id {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(draft).desired_width(row_w),
+                                );
+                                resp.request_focus();
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    cancel_rename = true;
+                                } else if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    || resp.lost_focus()
+                                {
+                                    commit_rename = Some((ren_id, draft.clone()));
+                                }
+                                return;
+                            }
+                        }
+
+                        let label = if *depth > 0 {
+                            format!("└ {}", node.name)
+                        } else {
+                            node.name.clone()
+                        };
+                        let resp = ui
+                            .with_layout(
+                                egui::Layout::top_down_justified(egui::Align::LEFT),
+
+                                |ui| {
+                                    ui.add(
+                                        egui::Button::new(label)
+                                            .selected(is_selected)
+                                            .frame(is_selected)
+                                            .min_size(egui::vec2(row_w, 20.0)),
+                                    )
+                                },
+                            )
+                            .inner
+                            .interact(egui::Sense::click_and_drag());
+
+                        if resp.clicked() {
+                            self.editor.scene.select_single(Some(node.id));
+                            self.editor.selected_file = None;
+                        }
+                        if resp.double_clicked() {
+                            self.editor.renaming_node = Some((node.id, node.name.clone()));
+                        }
+                        if resp.drag_started() {
+                            egui::DragAndDrop::set_payload(ui.ctx(), node.id);
+                        }
+                        if let Some(dragged_id) = egui::DragAndDrop::payload::<u64>(ui.ctx()) {
+                            if *dragged_id != node.id && resp.hovered() {
+                                ui.painter().rect_stroke(
+                                    resp.rect,
+                                    2.0,
+                                    egui::Stroke::new(1.5, Color32::from_rgb(120, 185, 255)),
+                                );
+                                if ui.input(|i| i.pointer.any_released()) {
+                                    reparent_op = Some((*dragged_id, Some(node.id)));
+                                }
+                            }
+                        }
+                    });
+                }
+
+                let remaining_h = ui.available_height().max(28.0);
+                let (bg_rect, bg_resp) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width().max(24.0), remaining_h),
+                    egui::Sense::click(),
                 );
-            }
-            for node in &nodes_snapshot {
-                let indent = if node.parent.is_some() { 16.0 } else { 0.0 };
-                ui.horizontal(|ui| {
-                    ui.add_space(indent);
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                    let is_selected = selected == Some(node.id);
-                    let label = format!("{}  [{}]", node.name, node.kind);
-                    if ui.selectable_label(is_selected, label).clicked() {
-                        self.editor.scene.select_single(Some(node.id));
-                        self.editor.selected_file = None;
+                if bg_resp.clicked() {
+                    self.editor.scene.select_single(None);
+                }
+                if let Some(dragged_id) = egui::DragAndDrop::payload::<u64>(ui.ctx()) {
+                    if bg_resp.hovered() {
+                        ui.painter().rect_stroke(
+                            bg_rect,
+                            2.0,
+                            egui::Stroke::new(1.0, Color32::from_rgb(100, 160, 230)),
+                        );
+                        if ui.input(|i| i.pointer.any_released()) {
+                            reparent_op = Some((*dragged_id, None));
+                        }
                     }
-                });
-            }
+                }
+            });
 
-            let rem_w = ui.available_width().max(1.0);
-            let rem_h = ui.available_height().max(12.0);
-            let (_, bg_resp) =
-                ui.allocate_exact_size(egui::vec2(rem_w, rem_h), egui::Sense::click());
-            if bg_resp.clicked() {
-                self.editor.scene.select_single(None);
+        if let Some((child_id, new_parent)) = reparent_op {
+            self.editor.undo.push_snapshot(&self.editor.scene);
+            if self.editor.scene.reparent(child_id, new_parent) {
+                self.mark_dirty();
+            } else {
+                let _ = self.editor.undo.undo(&mut self.editor.scene);
             }
-        });
+        }
+
+        if cancel_rename {
+            self.editor.renaming_node = None;
+        } else if let Some((id, new_name)) = commit_rename {
+            self.editor.renaming_node = None;
+            let trimmed = new_name.trim();
+            if !trimmed.is_empty() {
+                if let Some(n) = self.editor.scene.nodes.iter().find(|n| n.id == id) {
+                    if n.name != trimmed {
+                        self.editor.undo.push_snapshot(&self.editor.scene);
+                        if let Some(n_mut) =
+                            self.editor.scene.nodes.iter_mut().find(|n| n.id == id)
+                        {
+                            n_mut.name = trimmed.to_string();
+                        }
+                        self.mark_dirty();
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn draw_filesystem(&mut self, ui: &mut Ui) {
@@ -1268,6 +1419,9 @@ impl<'a> EngineApp<'a> {
             return;
         }
 
+        let mut commit_file_rename: Option<(PathBuf, String)> = None;
+        let mut cancel_file_rename = false;
+
         ScrollArea::vertical()
             .id_salt("filesystem_scroll")
             .auto_shrink([false, false])
@@ -1279,6 +1433,7 @@ impl<'a> EngineApp<'a> {
                     let depth = item.rel_path.matches('/').count();
                     ui.horizontal(|ui| {
                         ui.add_space((depth as f32) * 10.0);
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                         let (icon, col) = if item.is_dir {
                             ("▸", Color32::from_rgb(138, 180, 248))
                         } else {
@@ -1294,12 +1449,76 @@ impl<'a> EngineApp<'a> {
                                 _ => ("•", Color32::from_rgb(189, 198, 214)),
                             }
                         };
+
+                        if let Some((ref ren_path, ref mut draft)) = self.editor.renaming_file {
+                            if ren_path == &item.full_path {
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(draft)
+                                        .desired_width(ui.available_width().max(60.0)),
+                                );
+                                resp.request_focus();
+                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                    cancel_file_rename = true;
+                                } else if ui.input(|i| i.key_pressed(egui::Key::Enter))
+                                    || resp.lost_focus()
+                                {
+                                    commit_file_rename = Some((ren_path.clone(), draft.clone()));
+                                }
+                                return;
+                            }
+                        }
+
+                        let row_w = ui.available_width().max(24.0);
                         let is_sel = selected_path.as_ref() == Some(&item.full_path);
                         let text = RichText::new(format!("{icon} {}", item.name)).color(col);
-                        let resp = ui.selectable_label(is_sel, text);
+                        let resp = ui
+                            .with_layout(
+                                egui::Layout::top_down_justified(egui::Align::LEFT),
+
+                                |ui| {
+                                     ui.add(
+                                        egui::Button::new(text)
+                                            .selected(is_sel)
+                                            .frame(is_sel)
+                                            .min_size(egui::vec2(row_w, 20.0)),
+                                    )
+                                },
+                            )
+                            .inner
+                            .interact(egui::Sense::click_and_drag());
+
+                        if resp.drag_started() {
+                            egui::DragAndDrop::set_payload(ui.ctx(), item.full_path.clone());
+                        }
+                        if item.is_dir {
+                            if let Some(drag_path) =
+                                egui::DragAndDrop::payload::<PathBuf>(ui.ctx())
+                            {
+                                if *drag_path != item.full_path && resp.hovered() {
+                                    ui.painter().rect_stroke(
+                                        resp.rect,
+                                        2.0,
+                                        egui::Stroke::new(1.5, Color32::from_rgb(120, 185, 255)),
+                                    );
+                                    if ui.input(|i| i.pointer.any_released()) {
+                                        if let Some(fname) = drag_path.file_name() {
+                                            let dest = item.full_path.join(fname);
+                                            if fs::rename(&*drag_path, &dest).is_ok() {
+                                                self.editor.selected_file = None;
+                                                self.refresh_files(false);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         if resp.clicked() {
                             self.editor.selected_file = Some(item.clone());
-                            if item.extension.as_deref() == Some("rmsh") {
+                            if matches!(
+                                item.extension.as_deref(),
+                                Some("rmsh") | Some("obj") | Some("glb") | Some("gltf") | Some("fbx")
+                            ) {
                                 self.editor.undo.push_snapshot(&self.editor.scene);
                                 if let Some(node) = self.editor.scene.selected_node_mut() {
                                     node.asset_path = Some(format!("res://{}", item.rel_path));
@@ -1334,6 +1553,30 @@ impl<'a> EngineApp<'a> {
                     });
                 }
             });
+
+        if cancel_file_rename {
+            self.editor.renaming_file = None;
+        } else if let Some((old_path, new_name)) = commit_file_rename {
+            self.editor.renaming_file = None;
+            let trimmed = new_name.trim();
+            if !trimmed.is_empty() {
+                if let Some(parent) = old_path.parent() {
+                    let new_path = parent.join(trimmed);
+                    if new_path != old_path {
+                        match fs::rename(&old_path, &new_path) {
+                            Ok(()) => {
+                                self.editor.selected_file = None;
+                                self.refresh_files(false);
+                                self.editor.console.info(format!("Renamed to {trimmed}"));
+                            }
+                            Err(e) => {
+                                self.editor.console.error(format!("Rename failed: {e}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn draw_inspector(&mut self, ui: &mut Ui) {
@@ -1361,6 +1604,7 @@ impl<'a> EngineApp<'a> {
             prop_filter.is_empty() || keys.iter().any(|k| k.contains(&prop_filter))
         };
 
+        let res_root = self.resource_root();
         if let Some(node) = self.editor.scene.selected_node_mut() {
             egui::Frame::none()
                 .fill(Color32::from_rgb(44, 52, 66))
@@ -1382,11 +1626,19 @@ impl<'a> EngineApp<'a> {
                 });
 
             ui.add_space(4.0);
-            if matches_prop(&["visible", "show", "hide"]) {
-                if ui.checkbox(&mut node.visible, "Visible").changed() {
+            ui.horizontal(|ui| {
+                if matches_prop(&["visible", "show", "hide"])
+                    && ui.checkbox(&mut node.visible, "Visible").changed()
+                {
                     edited = true;
                 }
-            }
+                if node.kind != "WorldEnvironment"
+                    && matches_prop(&["shadow", "cast"])
+                    && ui.checkbox(&mut node.cast_shadow, "Cast Shadow").changed()
+                {
+                    edited = true;
+                }
+            });
 
             if matches_prop(&["mesh", "box", "shape", "asset", "path", "rmsh", "status"]) {
                 egui::Frame::none()
@@ -1475,6 +1727,346 @@ impl<'a> EngineApp<'a> {
                                 ),
                             };
                             ui.label(RichText::new(status_label).small().color(status_col));
+                        }
+                    });
+            }
+
+            if node.kind != "WorldEnvironment"
+                && matches_prop(&[
+                    "material", "rmat", "albedo", "texture", "metallic", "roughness", "emission",
+                    "uv",
+                ])
+            {
+                let available_rmats: Vec<String> = self
+                    .editor
+                    .files
+                    .iter()
+                    .filter(|f| !f.is_dir && f.extension.as_deref() == Some("rmat"))
+                    .map(|f| format!("res://{}", f.rel_path))
+                    .collect();
+                let available_textures: Vec<String> = self
+                    .editor
+                    .files
+                    .iter()
+                    .filter(|f| {
+                        !f.is_dir
+                            && matches!(
+                                f.extension.as_deref(),
+                                Some("png") | Some("jpg") | Some("jpeg") | Some("webp")
+                            )
+                    })
+                    .map(|f| format!("res://{}", f.rel_path))
+                    .collect();
+
+                ui.add_space(4.0);
+                egui::Frame::none()
+                    .fill(Color32::from_rgb(38, 44, 54))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .rounding(3.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Material (.rmat)")
+                                    .strong()
+                                    .color(Color32::from_rgb(195, 145, 250)),
+                            );
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("+ New .rmat").clicked() {
+                                    let mat_dir = res_root.join("materials");
+                                    let _ = std::fs::create_dir_all(&mat_dir);
+                                    let safe_name: String = node
+                                        .name
+                                        .chars()
+                                        .map(|c| {
+                                            if c.is_ascii_alphanumeric() || c == '_' {
+                                                c
+                                            } else {
+                                                '_'
+                                            }
+                                        })
+                                        .collect();
+                                    let rel = format!("materials/{}.rmat", safe_name.to_lowercase());
+                                    let mat_ref = format!("res://{rel}");
+                                    let default_mat = MaterialData::default();
+                                    let _ = std::fs::write(
+                                        res_root.join(&rel),
+                                        default_mat.serialize_rmat(),
+                                    );
+                                    self.editor
+                                        .material_cache
+                                        .insert(mat_ref.clone(), default_mat);
+                                    self.editor.dirty_materials.insert(mat_ref.clone());
+                                    node.material_path = Some(mat_ref);
+                                    edited = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Slot").small().weak());
+                            let current_mat_label =
+                                node.material_path.as_deref().unwrap_or("None (Default)");
+                            egui::ComboBox::from_id_salt("node_material_combo")
+                                .selected_text(current_mat_label)
+                                .show_ui(ui, |ui| {
+                                    if ui
+                                        .selectable_label(
+                                            node.material_path.is_none(),
+                                            "None (Default)",
+                                        )
+                                        .clicked()
+                                    {
+                                        node.material_path = None;
+                                        edited = true;
+                                    }
+                                    for rmat in &available_rmats {
+                                        let sel =
+                                            node.material_path.as_deref() == Some(rmat.as_str());
+                                        if ui.selectable_label(sel, rmat).clicked() {
+                                            node.material_path = Some(rmat.clone());
+                                            self.editor.dirty_materials.insert(rmat.clone());
+                                            edited = true;
+                                        }
+                                    }
+                                });
+                        });
+
+                        if let Some(mat_ref) = node.material_path.clone() {
+                            if !self.editor.material_cache.contains_key(&mat_ref) {
+                                let stripped = mat_ref.strip_prefix("res://").unwrap_or(&mat_ref);
+                                let loaded = read_utf8_text(&res_root.join(stripped))
+                                    .ok()
+                                    .and_then(|t| MaterialData::deserialize_rmat(&t).ok())
+                                    .unwrap_or_default();
+                                self.editor
+                                    .material_cache
+                                    .insert(mat_ref.clone(), loaded);
+                                self.editor.dirty_materials.insert(mat_ref.clone());
+                            }
+
+                            if let Some(mat) = self.editor.material_cache.get_mut(&mat_ref) {
+                                let mut mat_changed = false;
+                                ui.add_space(4.0);
+
+                             ui.horizontal(|ui| {
+                                 ui.label(RichText::new("Albedo").small().weak());
+                                 if ui.color_edit_button_rgb(&mut mat.albedo_color).changed() {
+                                     mat_changed = true;
+                                 }
+                             });
+
+                             ui.horizontal(|ui| {
+                                 ui.label(RichText::new("Texture").small().weak());
+                                 let tex_label =
+                                     mat.albedo_texture.as_deref().unwrap_or("None");
+                                 egui::ComboBox::from_id_salt("mat_albedo_tex_combo")
+                                     .selected_text(tex_label)
+                                     .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    mat.albedo_texture.is_none(),
+                                                    "None",
+                                                )
+                                                .clicked()
+                                            {
+                                                mat.albedo_texture = None;
+                                                mat_changed = true;
+                                            }
+                                            for tex in &available_textures {
+                                                let sel = mat.albedo_texture.as_deref()
+                                                    == Some(tex.as_str());
+                                                if ui.selectable_label(sel, tex).clicked() {
+                                                    mat.albedo_texture = Some(tex.clone());
+                                                    mat_changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Metallic").small().weak());
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut mat.metallic)
+                                                .speed(0.01)
+                                                .range(0.0..=1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        mat_changed = true;
+                                    }
+                                    ui.label(RichText::new("Rough").small().weak());
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut mat.roughness)
+                                                .speed(0.01)
+                                                .range(0.04..=1.0),
+                                        )
+                                        .changed()
+                                    {
+                                        mat_changed = true;
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Metal Tex").small().weak());
+                                    let m_label =
+                                        mat.metallic_texture.as_deref().unwrap_or("None");
+                                    egui::ComboBox::from_id_salt("mat_metal_tex_combo")
+                                        .selected_text(m_label)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    mat.metallic_texture.is_none(),
+                                                    "None",
+                                                )
+                                                .clicked()
+                                            {
+                                                mat.metallic_texture = None;
+                                                mat_changed = true;
+                                            }
+                                            for tex in &available_textures {
+                                                let sel = mat.metallic_texture.as_deref()
+                                                    == Some(tex.as_str());
+                                                if ui.selectable_label(sel, tex).clicked() {
+                                                    mat.metallic_texture = Some(tex.clone());
+                                                    mat_changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Rough Tex").small().weak());
+                                    let r_label =
+                                        mat.roughness_texture.as_deref().unwrap_or("None");
+                                    egui::ComboBox::from_id_salt("mat_rough_tex_combo")
+                                        .selected_text(r_label)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    mat.roughness_texture.is_none(),
+                                                    "None",
+                                                )
+                                                .clicked()
+                                            {
+                                                mat.roughness_texture = None;
+                                                mat_changed = true;
+                                            }
+                                            for tex in &available_textures {
+                                                let sel = mat.roughness_texture.as_deref()
+                                                    == Some(tex.as_str());
+                                                if ui.selectable_label(sel, tex).clicked() {
+                                                    mat.roughness_texture = Some(tex.clone());
+                                                    mat_changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Emission").small().weak());
+                                    if ui.color_edit_button_rgb(&mut mat.emission_color).changed()
+                                    {
+                                        mat_changed = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut mat.emission_energy)
+                                                .speed(0.05)
+                                                .range(0.0..=10.0)
+                                                .prefix("Energy "),
+                                        )
+                                        .changed()
+                                    {
+                                        mat_changed = true;
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Emit Tex").small().weak());
+                                    let e_label =
+                                        mat.emission_texture.as_deref().unwrap_or("None");
+                                    egui::ComboBox::from_id_salt("mat_emit_tex_combo")
+                                        .selected_text(e_label)
+                                        .show_ui(ui, |ui| {
+                                            if ui
+                                                .selectable_label(
+                                                    mat.emission_texture.is_none(),
+                                                    "None",
+                                                )
+                                                .clicked()
+                                            {
+                                                mat.emission_texture = None;
+                                                mat_changed = true;
+                                            }
+                                            for tex in &available_textures {
+                                                let sel = mat.emission_texture.as_deref()
+                                                    == Some(tex.as_str());
+                                                if ui.selectable_label(sel, tex).clicked() {
+                                                    mat.emission_texture = Some(tex.clone());
+                                                    mat_changed = true;
+                                                }
+                                            }
+                                        });
+                                });
+
+                                                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Emit Mode").small().weak());
+                                    if ui
+                                        .selectable_label(!mat.emission_add, "Multiply")
+                                        .clicked()
+                                        && mat.emission_add
+                                    {
+                                        mat.emission_add = false;
+                                        mat_changed = true;
+                                    }
+                                    if ui
+                                        .selectable_label(mat.emission_add, "Add")
+                                        .clicked()
+                                        && !mat.emission_add
+                                    {
+                                        mat.emission_add = true;
+                                        mat_changed = true;
+                                    }
+                                });
+
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("UV Scale").small().weak());
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut mat.uv_scale[0])
+                                                .speed(0.05)
+                                                .prefix("X "),
+                                        )
+                                        .changed()
+                                    {
+                                        mat_changed = true;
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut mat.uv_scale[1])
+                                                .speed(0.05)
+                                                .prefix("Y "),
+                                        )
+                                        .changed()
+                                    {
+                                        mat_changed = true;
+                                    }
+                                });
+
+                                if mat_changed {
+                                    self.editor.dirty_materials.insert(mat_ref.clone());
+                                    let stripped =
+                                        mat_ref.strip_prefix("res://").unwrap_or(&mat_ref);
+                                    let _ = std::fs::write(
+                                        res_root.join(stripped),
+                                        mat.serialize_rmat(),
+                                    );
+                                }
+                            }
                         }
                     });
             }
@@ -1628,6 +2220,219 @@ impl<'a> EngineApp<'a> {
                 }
             }
 
+        if self
+            .editor
+            .scene
+            .selected_node()
+            .is_some_and(|n| n.kind == "WorldEnvironment")
+        {
+            ui.separator();
+            let env = &mut self.editor.scene.environment;
+            egui::Frame::none()
+                .fill(Color32::from_rgb(38, 44, 54))
+                .inner_margin(egui::Margin::same(6.0))
+                .rounding(3.0)
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.label(
+                        RichText::new("Environment (Procedural Sky)")
+                            .strong()
+                            .color(Color32::from_rgb(130, 195, 255)),
+                    );
+                    ui.add_space(4.0);
+
+                    if ui
+                        .checkbox(&mut env.sky_enabled, "Enable Procedural Sky")
+                        .changed()
+                    {
+                        edited = true;
+                    }
+                    if ui
+                        .checkbox(&mut env.shadows_enabled, "Enable Sun Shadows")
+                        .changed()
+                    {
+                        edited = true;
+                    }
+                    ui.add_space(4.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sky Top").small().weak());
+                        if ui.color_edit_button_rgb(&mut env.sky_top_color).changed() {
+                            edited = true;
+                        }
+                        ui.label(RichText::new("Horizon").small().weak());
+                        if ui
+                            .color_edit_button_rgb(&mut env.sky_horizon_color)
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Ground").small().weak());
+                        if ui
+                            .color_edit_button_rgb(&mut env.ground_horizon_color)
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                        ui.label(RichText::new("Bottom").small().weak());
+                        if ui
+                            .color_edit_button_rgb(&mut env.ground_bottom_color)
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sky Curve").small().weak());
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut env.sky_curve)
+                                    .speed(0.01)
+                                    .range(0.05..=2.0),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
+
+                    ui.separator();
+                    ui.label(
+                        RichText::new("Sun & Ambient Light")
+                            .strong()
+                            .color(Color32::from_rgb(245, 195, 95)),
+                    );
+                    ui.add_space(2.0);
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Azimuth").small().weak());
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut env.sun_azimuth_deg)
+                                    .speed(1.0)
+                                    .range(-180.0..=180.0)
+                                    .suffix("°"),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                        ui.label(RichText::new("Elevation").small().weak());
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut env.sun_elevation_deg)
+                                    .speed(1.0)
+                                    .range(-90.0..=90.0)
+                                    .suffix("°"),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Sun").small().weak());
+                        if ui.color_edit_button_rgb(&mut env.sun_color).changed() {
+                            edited = true;
+                        }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut env.sun_energy)
+                                    .speed(0.02)
+                                    .range(0.0..=5.0)
+                                    .prefix("Energy "),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
+
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Ambient").small().weak());
+                        if ui.color_edit_button_rgb(&mut env.ambient_color).changed() {
+                            edited = true;
+                        }
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut env.ambient_energy)
+                                    .speed(0.02)
+                                    .range(0.0..=3.0)
+                                    .prefix("Energy "),
+                            )
+                            .changed()
+                        {
+                            edited = true;
+                        }
+                    });
+                });
+        }
+
+        if let Some(file) = self.editor.selected_file.clone() {
+            let is_img = matches!(
+                file.extension.as_deref(),
+                Some("png") | Some("jpg") | Some("jpeg") | Some("webp")
+            );
+            if is_img {
+                ui.separator();
+                egui::Frame::none()
+                    .fill(Color32::from_rgb(38, 44, 54))
+                    .inner_margin(egui::Margin::same(6.0))
+                    .rounding(3.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("Texture Preview")
+                                .strong()
+                                .color(Color32::from_rgb(185, 145, 245)),
+                        );
+                        ui.label(RichText::new(format!("res://{}", file.rel_path)).small().weak());
+                        ui.add_space(4.0);
+
+                        if !self.editor.texture_previews.contains_key(&file.full_path) {
+                            if let Ok(img) = image::open(&file.full_path) {
+                                let rgba = img.to_rgba8();
+                                let size = [rgba.width() as usize, rgba.height() as usize];
+                                let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                                    size,
+                                    rgba.as_raw(),
+                                );
+                                let handle = ui.ctx().load_texture(
+                                    format!("tex_preview_{}", file.rel_path),
+                                    color_img,
+                                    egui::TextureOptions::NEAREST,
+                                );
+                                self.editor
+                                    .texture_previews
+                                    .insert(file.full_path.clone(), (handle, size));
+                            }
+                        }
+
+                        if let Some((handle, [w, h])) =
+                            self.editor.texture_previews.get(&file.full_path)
+                        {
+                            ui.label(RichText::new(format!("{w} × {h} px")).small().weak());
+                            ui.add_space(4.0);
+                            let max_w = ui.available_width().max(32.0);
+                            let aspect = (*h as f32) / (*w as f32).max(1.0);
+                            let disp_h = (max_w * aspect).min(220.0);
+                            let disp_w = disp_h / aspect.max(0.001);
+                            ui.image((handle.id(), egui::vec2(disp_w, disp_h)));
+                        } else {
+                            ui.colored_label(
+                                Color32::from_rgb(240, 95, 105),
+                                "Could not decode image",
+                            );
+                        }
+                    });
+            }
+        }
+
         if edited {
             if !self.editor.inspector_editing {
                 self.editor.undo.push_snapshot(&before);
@@ -1760,7 +2565,7 @@ impl<'a> EngineApp<'a> {
                         );
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new("Rustic 0.2.1").small().weak());
+                        ui.label(RichText::new("Rustic 0.4.3").small().weak());
                     });
                 });
             });

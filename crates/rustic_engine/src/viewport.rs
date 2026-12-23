@@ -452,9 +452,10 @@ impl<'a> EngineApp<'a> {
             .iter()
             .filter(|n| n.visible)
             .filter_map(|n| {
-                let bounds = renderer.mesh_bounds(asset_id_from_path(n.asset_path.as_deref()?))?;
+                let mesh_id = asset_id_from_path(n.asset_path.as_deref()?);
                 let model = self.node_world_matrix(n.id);
-                Some((n.id, Self::ray_hit_distance(ro, rd, model, bounds)?))
+                let dist = renderer.raycast_mesh(mesh_id, model, ro, rd)?;
+                Some((n.id, dist))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(id, _)| id)

@@ -7,6 +7,7 @@ pub const BUILTIN_CUBE_MESH_ID: u64 = 1;
 pub const BUILTIN_SPHERE_MESH_ID: u64 = 2;
 pub const BUILTIN_PLANE_MESH_ID: u64 = 3;
 pub const BUILTIN_CYLINDER_MESH_ID: u64 = 4;
+pub const DEFAULT_MATERIAL_ID: u64 = 0;
 
 pub struct MeshGpu {
     pub vertex_buffer: Buffer,
@@ -14,12 +15,16 @@ pub struct MeshGpu {
     pub index_count: u32,
     pub bounds_min: Vec3,
     pub bounds_max: Vec3,
+    pub positions: Vec<Vec3>,
+    pub indices: Vec<u32>,
 }
 
 #[derive(Clone, Copy)]
 pub struct RenderableMesh {
     pub mesh_id: u64,
+    pub material_id: u64,
     pub model: Mat4,
+    pub cast_shadow: bool,
 }
 
 #[repr(C)]
@@ -28,10 +33,11 @@ pub struct MeshVertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
     pub color: [f32; 3],
+    pub uv: [f32; 2],
 }
 
 impl MeshVertex {
-    const ATTRIBUTES: [VertexAttribute; 3] = [
+    const ATTRIBUTES: [VertexAttribute; 4] = [
         VertexAttribute {
             offset: 0,
             shader_location: 0,
@@ -46,6 +52,11 @@ impl MeshVertex {
             offset: 24,
             shader_location: 2,
             format: VertexFormat::Float32x3,
+        },
+        VertexAttribute {
+            offset: 36,
+            shader_location: 3,
+            format: VertexFormat::Float32x2,
         },
     ];
 
@@ -91,17 +102,19 @@ pub fn build_cube_geometry() -> (Vec<MeshVertex>, Vec<u32>) {
             [0.10, 0.13, 0.20],
         ),
     ];
+    let quad_uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
 
     let mut vertices = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);
 
     for (face_idx, (normal, corners, color)) in faces.iter().enumerate() {
         let base = (face_idx * 4) as u32;
-        for pos in corners {
+        for (corner_idx, pos) in corners.iter().enumerate() {
             vertices.push(MeshVertex {
                 position: *pos,
                 normal: *normal,
                 color: *color,
+                uv: quad_uvs[corner_idx],
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
@@ -136,6 +149,7 @@ pub fn build_sphere_geometry(lat_segments: u32, lon_segments: u32) -> (Vec<MeshV
                 position: [nx * radius, ny * radius, nz * radius],
                 normal: [nx, ny, nz],
                 color,
+                uv: [u, v],
             });
         }
     }
@@ -163,21 +177,25 @@ pub fn build_plane_geometry() -> (Vec<MeshVertex>, Vec<u32>) {
             position: [-half, 0.0, -half],
             normal: [0.0, 1.0, 0.0],
             color,
+            uv: [0.0, 0.0],
         },
         MeshVertex {
             position: [half, 0.0, -half],
             normal: [0.0, 1.0, 0.0],
             color,
+            uv: [1.0, 0.0],
         },
         MeshVertex {
             position: [half, 0.0, half],
             normal: [0.0, 1.0, 0.0],
             color,
+            uv: [1.0, 1.0],
         },
         MeshVertex {
             position: [-half, 0.0, half],
             normal: [0.0, 1.0, 0.0],
             color,
+            uv: [0.0, 1.0],
         },
     ];
     let mut indices = vec![0, 2, 1, 0, 3, 2];
@@ -216,11 +234,13 @@ pub fn build_cylinder_geometry(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
             position: [x * radius, -half_h, z * radius],
             normal,
             color: side_color,
+            uv: [u, 1.0],
         });
         vertices.push(MeshVertex {
             position: [x * radius, half_h, z * radius],
             normal,
             color: side_color,
+            uv: [u, 0.0],
         });
     }
 
@@ -234,6 +254,7 @@ pub fn build_cylinder_geometry(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
         position: [0.0, half_h, 0.0],
         normal: [0.0, 1.0, 0.0],
         color: top_color,
+        uv: [0.5, 0.5],
     });
     let top_ring_start = vertices.len() as u32;
     for i in 0..=segments {
@@ -242,6 +263,7 @@ pub fn build_cylinder_geometry(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
             position: [angle.cos() * radius, half_h, angle.sin() * radius],
             normal: [0.0, 1.0, 0.0],
             color: top_color,
+            uv: [angle.cos() * 0.5 + 0.5, angle.sin() * 0.5 + 0.5],
         });
     }
     for i in 0..segments {
@@ -253,6 +275,7 @@ pub fn build_cylinder_geometry(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
         position: [0.0, -half_h, 0.0],
         normal: [0.0, -1.0, 0.0],
         color: bot_color,
+        uv: [0.5, 0.5],
     });
     let bot_ring_start = vertices.len() as u32;
     for i in 0..=segments {
@@ -261,6 +284,7 @@ pub fn build_cylinder_geometry(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
             position: [angle.cos() * radius, -half_h, angle.sin() * radius],
             normal: [0.0, -1.0, 0.0],
             color: bot_color,
+            uv: [angle.cos() * 0.5 + 0.5, angle.sin() * 0.5 + 0.5],
         });
     }
     for i in 0..segments {
@@ -270,32 +294,56 @@ pub fn build_cylinder_geometry(segments: u32) -> (Vec<MeshVertex>, Vec<u32>) {
     (vertices, indices)
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct LegacyMeshVertex {
+    position: [f32; 3],
+    normal: [f32; 3],
+    color: [f32; 3],
+}
+
 pub fn parse_binary_mesh_blob(bytes: &[u8]) -> Result<(Vec<MeshVertex>, Vec<u32>), String> {
     if bytes.len() < 8 {
         return Err("binary mesh too short for header".to_string());
     }
     let v_count = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
     let i_count = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
-    let v_bytes_len = v_count.checked_mul(std::mem::size_of::<MeshVertex>());
-    let i_bytes_len = i_count.checked_mul(std::mem::size_of::<u32>());
-    let (Some(v_bytes_len), Some(i_bytes_len)) = (v_bytes_len, i_bytes_len) else {
-        return Err("binary mesh header is too large".to_string());
-    };
-    let expected = v_bytes_len
-        .checked_add(i_bytes_len)
-        .and_then(|n| n.checked_add(8))
+    let i_bytes_len = i_count
+        .checked_mul(std::mem::size_of::<u32>())
         .ok_or_else(|| "binary mesh header is too large".to_string())?;
-    if bytes.len() != expected {
-        return Err(format!(
-            "binary mesh byte length mismatch: expected {expected}, got {}",
-            bytes.len()
-        ));
-    }
-    let vertices: Vec<MeshVertex> = bytes[8..8 + v_bytes_len]
-        .chunks_exact(std::mem::size_of::<MeshVertex>())
-        .map(bytemuck::pod_read_unaligned)
-        .collect();
-    let indices: Vec<u32> = bytes[8 + v_bytes_len..]
+
+    let v44_len = v_count.checked_mul(std::mem::size_of::<MeshVertex>());
+    let v36_len = v_count.checked_mul(std::mem::size_of::<LegacyMeshVertex>());
+
+    let (vertices, idx_offset) = if let Some(v_bytes_len) = v44_len
+        .filter(|l| l.checked_add(i_bytes_len).and_then(|n| n.checked_add(8)) == Some(bytes.len()))
+    {
+        let verts = bytes[8..8 + v_bytes_len]
+            .chunks_exact(std::mem::size_of::<MeshVertex>())
+            .map(bytemuck::pod_read_unaligned)
+            .collect();
+        (verts, 8 + v_bytes_len)
+    } else if let Some(v_bytes_len) = v36_len
+        .filter(|l| l.checked_add(i_bytes_len).and_then(|n| n.checked_add(8)) == Some(bytes.len()))
+    {
+        let verts = bytes[8..8 + v_bytes_len]
+            .chunks_exact(std::mem::size_of::<LegacyMeshVertex>())
+            .map(|chunk| {
+                let lv: LegacyMeshVertex = bytemuck::pod_read_unaligned(chunk);
+                MeshVertex {
+                    position: lv.position,
+                    normal: lv.normal,
+                    color: lv.color,
+                    uv: [0.0, 0.0],
+                }
+            })
+            .collect();
+        (verts, 8 + v_bytes_len)
+    } else {
+        return Err("binary mesh byte length mismatch".to_string());
+    };
+
+    let indices: Vec<u32> = bytes[idx_offset..]
         .chunks_exact(std::mem::size_of::<u32>())
         .map(bytemuck::pod_read_unaligned)
         .collect();
